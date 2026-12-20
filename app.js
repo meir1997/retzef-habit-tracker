@@ -1,5 +1,7 @@
 const STORAGE_KEY = "retzef-habits-v1";
 const READING_STORAGE_KEY = "retzef-reading-v1";
+const WAKE_STORAGE_KEY = "retzef-wake-v1";
+const WAKE_DAYS = [0, 1, 2, 3, 4];
 const CLOUD_TOKEN_KEY = "retzef-github-token-v1";
 const CLOUD_GIST_KEY = "retzef-github-gist-id-v1";
 const CLOUD_FILE_NAME = "retzef-habit-data.json";
@@ -107,6 +109,7 @@ const els = {
 
 let habits = loadHabits();
 let readingData = loadReadingData();
+let wakeData = loadWakeData();
 let selectedDate = startOfDay(new Date());
 let selectedDays = [0, 1, 2, 3, 4, 5, 6];
 let selectedColor = colorOptions[0];
@@ -288,7 +291,72 @@ function saveReadingData() {
   localStorage.setItem(READING_STORAGE_KEY, JSON.stringify(readingData));
 }
 
+function loadWakeData() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(WAKE_STORAGE_KEY) || "null");
+    if (parsed && typeof parsed.log === "object") return { log: parsed.log };
+  } catch {
+    localStorage.removeItem(WAKE_STORAGE_KEY);
+  }
+  return { log: {} };
+}
+
+function saveWakeData() {
+  localStorage.setItem(WAKE_STORAGE_KEY, JSON.stringify(wakeData));
+}
+
+function applyWakePayload(wake) {
+  if (!wake || typeof wake.log !== "object") return;
+  wakeData = { log: { ...wakeData.log, ...wake.log } };
+  saveWakeData();
+}
+
+function formatWakeTime(iso) {
+  return new Date(iso).toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" });
+}
+
+function wakeMinutes(iso) {
+  const d = new Date(iso);
+  return d.getHours() * 60 + d.getMinutes();
+}
+
+function renderWake(selected) {
+  const panel = document.querySelector("#wakePanel");
+  if (!panel) return;
+  const isToday = isSameDate(selected, new Date());
+  const key = dateKey(selected);
+  const saved = wakeData.log[key];
+  panel.hidden = !WAKE_DAYS.includes(selected.getDay()) && !saved;
+  if (panel.hidden) return;
+  const button = panel.querySelector("#wakeButton");
+  const status = panel.querySelector("#wakeStatus");
+  const avg = panel.querySelector("#wakeAverage");
+  status.textContent = saved ? `קמת ב־${formatWakeTime(saved)}` : (isToday ? "עוד לא סימנת שעת קימה היום" : "לא נרשמה שעת קימה ביום הזה");
+  button.hidden = !isToday;
+  button.textContent = saved ? "עדכון לשעה הנוכחית" : "קמתי ☀️";
+  const recent = Object.entries(wakeData.log)
+    .filter(([day]) => (startOfDay(new Date()) - startOfDay(new Date(day))) / 86400000 < 7)
+    .map(([, iso]) => wakeMinutes(iso));
+  if (recent.length) {
+    const m = Math.round(recent.reduce((a, b) => a + b, 0) / recent.length);
+    avg.textContent = `ממוצע 7 ימים: ${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")} (${recent.length} ימים)`;
+  } else {
+    avg.textContent = "";
+  }
+}
+
+function recordWakeTime() {
+  const key = dateKey(new Date());
+  if (wakeData.log[key] && !window.confirm("כבר נרשמה שעת קימה היום. לעדכן לשעה הנוכחית?")) return;
+  wakeData.log[key] = new Date().toISOString();
+  saveWakeData();
+  touchLocalData();
+  render();
+  scheduleCloudUpload();
+}
+
 function bindEvents() {
+  document.querySelector("#wakeButton")?.addEventListener("click", recordWakeTime);
   document.querySelector("#openAdd").addEventListener("click", () => openHabitDialog());
   document.querySelector("#openAddSecondary").addEventListener("click", () => openHabitDialog());
   document.querySelector("#closeDialog").addEventListener("click", () => els.dialog.close());
@@ -403,6 +471,7 @@ function render() {
   els.archiveCount.textContent = archived.length;
   renderHabitList(els.archivedHabits, archived, { todayOnly: false, date: today });
   renderReading(today);
+  renderWake(selected);
   renderInsights(today);
   renderCloudPanel();
   saveHabits();
@@ -1196,6 +1265,7 @@ function createCloudPayload() {
     updatedAt,
     habits,
     reading: readingData,
+    wake: wakeData,
   };
 }
 
@@ -1205,6 +1275,7 @@ function applyCloudPayload(payload) {
   const migrated = JSON.stringify(normalizedHabits) !== JSON.stringify(payload.habits);
   habits = normalizedHabits;
   applyReadingPayload(payload.reading);
+  applyWakePayload(payload.wake);
   localStorage.setItem(LOCAL_UPDATED_KEY, migrated ? new Date().toISOString() : payload.updatedAt || new Date().toISOString());
   saveHabits();
   saveReadingData();
@@ -1347,6 +1418,7 @@ async function restoreFromRecoveryKey(recoveryKey, { clearUrl }) {
     saveLocalBackup();
     habits = normalizeHabits([...recoveredHabits, ...retainedHabits]);
     if (Array.isArray(payload.reading?.books)) applyReadingPayload(payload.reading);
+  applyWakePayload(payload.wake);
     touchLocalData();
     saveHabits();
     saveReadingData();
@@ -1583,6 +1655,7 @@ async function uploadCloudData({ manual }) {
       updatedAt: new Date().toISOString(),
       habits,
       reading: readingData,
+    wake: wakeData,
     };
     const content = JSON.stringify(payload, null, 2);
     let gistId = localStorage.getItem(CLOUD_GIST_KEY);
@@ -1641,6 +1714,7 @@ async function downloadCloudData() {
     const migrated = JSON.stringify(normalizedHabits) !== JSON.stringify(payload.habits);
     habits = normalizedHabits;
     applyReadingPayload(payload.reading);
+  applyWakePayload(payload.wake);
     saveHabits();
     saveReadingData();
     render();

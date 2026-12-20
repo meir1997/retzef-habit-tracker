@@ -62,7 +62,7 @@ async function upload(payload) {
     .filter(Boolean);
   const fingerprints = new Set();
   const backups = history.filter((item) => {
-    const fingerprint = `${item.updatedAt}|${JSON.stringify(item.habits)}|${JSON.stringify(item.reading)}`;
+    const fingerprint = `${item.updatedAt}|${JSON.stringify(item.habits)}|${JSON.stringify(item.reading)}|${JSON.stringify(item.wake)}`;
     if (fingerprints.has(fingerprint)) return false;
     fingerprints.add(fingerprint);
     return true;
@@ -78,6 +78,7 @@ function compactPayload(payload) {
     updatedAt: payload.updatedAt || new Date().toISOString(),
     habits: payload.habits,
     reading: payload.reading || { startedAt: null, books: [] },
+    wake: payload.wake || { log: {} },
   };
 }
 
