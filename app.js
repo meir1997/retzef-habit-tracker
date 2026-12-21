@@ -1088,8 +1088,11 @@ function handleSave(event) {
   const id = els.habitId.value || crypto.randomUUID();
   const existing = habits.find((habit) => habit.id === id);
   const isBonus = [...els.habitTypes].some((input) => input.checked && input.value === "bonus");
+  const savedAt = new Date();
   const nextHabit = {
     ...existing,
+    // Store the local calendar day, independent of the viewer's timezone.
+    ...(existing ? {} : { startDay: dateKey(savedAt) }),
     id,
     name: els.habitName.value.trim(),
     time: els.habitTime.value,
@@ -1100,7 +1103,7 @@ function handleSave(event) {
     isBonus,
     countsTowardScore: isBonus ? true : els.habitCountsTowardScore.checked,
     records: existing?.records ?? {},
-    createdAt: existing?.createdAt ?? new Date().toISOString(),
+    createdAt: existing?.createdAt ?? savedAt.toISOString(),
   };
 
   habits = existing ? habits.map((habit) => (habit.id === id ? nextHabit : habit)) : [nextHabit, ...habits];
@@ -1786,7 +1789,7 @@ function friendlyGitHubError(message) {
 }
 
 function isHabitDue(habit, date) {
-  return habit.days.includes(date.getDay());
+  return (!habit.startDay || dateKey(date) >= habit.startDay) && habit.days.includes(date.getDay());
 }
 
 function getStreak(habit) {
@@ -1823,6 +1826,7 @@ function getEligibleHabitDays(habit, period = null) {
 }
 
 function getHabitStartDate(habit) {
+  if (habit.startDay) return parseDateKey(habit.startDay);
   const created = startOfDay(new Date(habit.createdAt));
   const firstRecordKey = Object.keys(habit.records ?? {}).sort()[0];
   const firstRecord = firstRecordKey ? parseDateKey(firstRecordKey) : null;
@@ -1939,7 +1943,7 @@ function addMonths(date, amount) {
 
 function getTrackerStartDate() {
   const dates = habits.flatMap((habit) => [
-    habit.createdAt ? startOfDay(new Date(habit.createdAt)) : null,
+    habit.startDay ? parseDateKey(habit.startDay) : habit.createdAt ? startOfDay(new Date(habit.createdAt)) : null,
     ...Object.keys(habit.records ?? {}).map(parseDateKey),
   ]);
   const validDates = dates.filter((date) => date instanceof Date && !Number.isNaN(date.getTime()));
@@ -2019,7 +2023,7 @@ function registerServiceWorker() {
     }
 
     navigator.serviceWorker
-      .register("sw.js?v=40")
+      .register("sw.js?v=41")
       .then((registration) => registration.update())
       .catch(() => {});
   }
