@@ -1786,7 +1786,7 @@ function friendlyGitHubError(message) {
 }
 
 function isHabitDue(habit, date) {
-  return habit.days.includes(date.getDay());
+  return habit.days.includes(date.getDay()) && date >= getHabitStartDate(habit);
 }
 
 function getStreak(habit) {

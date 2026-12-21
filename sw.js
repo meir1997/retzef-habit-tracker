@@ -1,4 +1,4 @@
-const CACHE_NAME = "retzef-v42";
+const CACHE_NAME = "retzef-v43";
 const ASSETS = [
   "./",
   "./index.html",
