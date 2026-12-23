@@ -1461,7 +1461,9 @@ button.habit-calendar-day:not(:disabled) { cursor: pointer; }
 }
 
 .wake-panel[hidden],
-.wake-button[hidden] {
+.wake-button[hidden],
+.wake-edit[hidden],
+.wake-form[hidden] {
   display: none;
 }
 
@@ -1469,6 +1471,45 @@ button.habit-calendar-day:not(:disabled) { cursor: pointer; }
   margin-top: 4px;
   color: var(--muted);
   font-size: 13px;
+}
+
+.wake-edit {
+  justify-self: start;
+  padding: 8px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 14px;
+  text-decoration: underline;
+}
+
+.wake-form {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+}
+
+.wake-form input {
+  width: auto;
+  min-width: 110px;
+  padding: 8px 10px;
+  font-size: 16px;
+}
+
+.wake-save {
+  padding: 9px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: #d7a528;
+  color: #fff;
+  font-weight: 700;
+}
+
+.wake-form #wakeError {
+  flex-basis: 100%;
+  margin: 0;
 }
 
 .wake-button {

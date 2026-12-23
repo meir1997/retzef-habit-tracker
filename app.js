@@ -110,6 +110,7 @@ const els = {
 let habits = loadHabits();
 let readingData = loadReadingData();
 let wakeData = loadWakeData();
+let wakeEditingKey = null;
 let selectedDate = startOfDay(new Date());
 let selectedDays = [0, 1, 2, 3, 4, 5, 6];
 let selectedColor = colorOptions[0];
@@ -334,6 +335,12 @@ function renderWake(selected) {
   status.textContent = saved ? `קמת ב־${formatWakeTime(saved)}` : (isToday ? "עוד לא סימנת שעת קימה היום" : "לא נרשמה שעת קימה ביום הזה");
   button.hidden = !isToday;
   button.textContent = saved ? "עדכון לשעה הנוכחית" : "קמתי ☀️";
+  const editButton = panel.querySelector("#wakeEdit");
+  const form = panel.querySelector("#wakeForm");
+  if (wakeEditingKey !== key) wakeEditingKey = null;
+  form.hidden = wakeEditingKey === null;
+  editButton.hidden = !form.hidden;
+  editButton.textContent = saved ? "עריכת השעה" : "הזנת שעה ידנית";
   const recent = Object.entries(wakeData.log)
     .filter(([day]) => (startOfDay(new Date()) - startOfDay(new Date(day))) / 86400000 < 7)
     .map(([, iso]) => wakeMinutes(iso));
@@ -343,6 +350,46 @@ function renderWake(selected) {
   } else {
     avg.textContent = "";
   }
+}
+
+function openWakeEditor() {
+  const key = dateKey(selectedDate);
+  const saved = wakeData.log[key];
+  const input = document.querySelector("#wakeInput");
+  const minutes = saved ? wakeMinutes(saved) : null;
+  input.value = minutes === null ? "" : `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+  document.querySelector("#wakeError").textContent = "";
+  wakeEditingKey = key;
+  renderWake(selectedDate);
+  input.focus();
+}
+
+function closeWakeEditor() {
+  wakeEditingKey = null;
+  renderWake(selectedDate);
+}
+
+function saveManualWakeTime(event) {
+  event.preventDefault();
+  if (!wakeEditingKey) return;
+  const error = document.querySelector("#wakeError");
+  const match = /^(\d{2}):(\d{2})/.exec(document.querySelector("#wakeInput").value);
+  if (!match) {
+    error.textContent = "צריך לבחור שעה.";
+    return;
+  }
+  const time = parseDateKey(wakeEditingKey);
+  time.setHours(Number(match[1]), Number(match[2]), 0, 0);
+  if (time > new Date()) {
+    error.textContent = "השעה הזאת עוד לא הגיעה.";
+    return;
+  }
+  wakeData.log[wakeEditingKey] = time.toISOString();
+  wakeEditingKey = null;
+  saveWakeData();
+  touchLocalData();
+  render();
+  scheduleCloudUpload();
 }
 
 function recordWakeTime() {
@@ -357,6 +404,9 @@ function recordWakeTime() {
 
 function bindEvents() {
   document.querySelector("#wakeButton")?.addEventListener("click", recordWakeTime);
+  document.querySelector("#wakeEdit")?.addEventListener("click", openWakeEditor);
+  document.querySelector("#wakeCancel")?.addEventListener("click", closeWakeEditor);
+  document.querySelector("#wakeForm")?.addEventListener("submit", saveManualWakeTime);
   document.querySelector("#openAdd").addEventListener("click", () => openHabitDialog());
   document.querySelector("#openAddSecondary").addEventListener("click", () => openHabitDialog());
   document.querySelector("#closeDialog").addEventListener("click", () => els.dialog.close());

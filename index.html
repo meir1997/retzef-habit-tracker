@@ -11,7 +11,7 @@
     <link rel="manifest" href="manifest.webmanifest" />
     <link rel="apple-touch-icon" href="assets/icon-180.png" />
     <link rel="icon" href="assets/icon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="styles.css?v=14" />
+    <link rel="stylesheet" href="styles.css?v=15" />
   </head>
   <body>
     <div class="app-shell">
@@ -66,6 +66,14 @@
               <p class="wake-average" id="wakeAverage"></p>
             </div>
             <button class="wake-button" id="wakeButton" type="button">קמתי ☀️</button>
+            <button class="wake-edit" id="wakeEdit" type="button">עריכת השעה</button>
+            <form class="wake-form" id="wakeForm" novalidate hidden>
+              <label for="wakeInput">שעת קימה</label>
+              <input id="wakeInput" type="time" />
+              <button class="wake-save" type="submit">שמירה</button>
+              <button class="wake-edit" id="wakeCancel" type="button">ביטול</button>
+              <p id="wakeError" role="alert"></p>
+            </form>
           </section>
           <div class="habit-list" id="todayHabits"></div>
         </section>
@@ -382,6 +390,6 @@
 
     <script src="firebase-config.js?v=1"></script>
     <script type="module" src="firebase-sync.js?v=7"></script>
-    <script src="app.js?v=36"></script>
+    <script src="app.js?v=37"></script>
   </body>
 </html>
