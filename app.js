@@ -117,6 +117,18 @@ let selectedColor = colorOptions[0];
 let cloudTimer = null;
 let cloudBusy = false;
 let googleTimer = null;
+let googlePending = false;
+
+function syncHint(text) {
+  document.getElementById("syncHint").textContent = text;
+}
+
+function flushGoogle() {
+  if (!googlePending || googleBusy || !googleUser || !googleCloudHydrated) return;
+  window.clearTimeout(googleTimer);
+  googleTimer = null;
+  uploadGoogleData({ manual: false });
+}
 let dateStripScrollTimer = null;
 let dateStripProgrammaticScrollUntil = 0;
 let googleBusy = false;
@@ -444,7 +456,11 @@ function bindEvents() {
   els.deleteBook.addEventListener("click", handleBookDelete);
   els.closePageDialog.addEventListener("click", () => els.pageDialog.close());
   els.pageForm.addEventListener("submit", handlePageUpdate);
+  window.addEventListener("pagehide", flushGoogle);
+  window.addEventListener("pageshow", flushGoogle);
+  window.addEventListener("online", flushGoogle);
   document.addEventListener("visibilitychange", () => {
+    flushGoogle();
     if (document.visibilityState === "visible") syncScreenTimeBonus();
   });
 }
@@ -1186,6 +1202,11 @@ function initializeGoogleCloud() {
   }
 
   firebase.onUserChanged((user) => {
+    if (googleUser?.uid !== user?.uid) {
+      googlePending = false;
+      window.clearTimeout(googleTimer);
+      syncHint("");
+    }
     googleUser = user;
     updateGoogleCloudPanel();
     if (user) {
@@ -1294,11 +1315,18 @@ async function uploadGoogleData({ manual }) {
   if (!firebase?.configured || !googleUser || googleBusy || !googleCloudHydrated) return;
 
   setGoogleBusy(true);
+  const owner = googleUser.uid;
+  googlePending = false;
+  syncHint("מסנכרן…");
   if (manual) setGoogleCloudStatus("שומר ב־Google...", "idle");
   try {
     await firebase.upload(createCloudPayload());
+    if (googleUser?.uid !== owner || googlePending) return;
+    syncHint("✓ סונכרן בענן");
     setGoogleCloudStatus(manual ? "נשמר ב־Google בהצלחה." : "סונכרן עם Google.", "ok");
   } catch (error) {
+    if (googleUser?.uid !== owner) return;
+    syncHint("הסנכרון נכשל");
     setGoogleCloudStatus(`השמירה ב־Google נכשלה: ${friendlyFirebaseError(error)}`, "error");
   } finally {
     setGoogleBusy(false);
@@ -1595,6 +1623,7 @@ function updateGoogleCloudPanel() {
 
 function setGoogleBusy(value) {
   googleBusy = value;
+  if (!value && googlePending) queueMicrotask(flushGoogle);
   updateGoogleCloudPanel();
 }
 
@@ -1689,7 +1718,10 @@ function scheduleCloudUpload() {
   }
   if (googleUser) {
     window.clearTimeout(googleTimer);
-    googleTimer = window.setTimeout(() => uploadGoogleData({ manual: false }), 900);
+    googlePending = true;
+    syncHint("ממתין לסנכרון");
+    googleTimer = window.setTimeout(flushGoogle, 250);
+    if (document.hidden) flushGoogle();
   }
 }
 
