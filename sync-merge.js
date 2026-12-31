@@ -24,6 +24,9 @@
   if (root) root.retzefMerge = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   const STAMPS_FIELD = "recordStamps";
+  const SCREEN_TIME_SCORE_HABIT_ID = "screen-time-score-v1";
+  const SCREEN_TIME_SCORE_HABIT_NAME = "זמן מסך";
+  const SCREEN_TIME_SCORE_AUTOMATION_TYPE = "screen-time-previous-day";
 
   function toTime(value) {
     const time = Date.parse(value ?? "");
@@ -223,5 +226,111 @@
     habit[STAMPS_FIELD][key] = when || new Date().toISOString();
   }
 
-  return { mergePayloads, mergeHabits, mergeRecords, mergeWake, mergeDeleted, payloadsMatch, stampRecord, STAMPS_FIELD };
+  function isDoneRecord(record) {
+    return record === true || record === "done";
+  }
+
+  function uniqueSorted(values) {
+    return Array.from(new Set(values)).sort();
+  }
+
+  /** The note the visible screen-time card shows: the previous day's score. */
+  function screenTimeNote(score) {
+    if (score === null || score === undefined || score === "") return "";
+    const value = Number(score);
+    if (!Number.isFinite(value)) return "";
+    return `ניקוד אתמול: \u2066${value}\u2069`;
+  }
+
+  /**
+   * Apply the screen-time endpoint payload to the visible "זמן מסך" habit.
+   *
+   * A day is a ✓ when the endpoint lists it as successful, which now means the
+   * day before met the target; a day this sync wrote earlier and no longer
+   * lists is cleared. A day that was measured but did not meet the target gets
+   * no mark at all (it is not an X: the app never invents a miss). Nothing past
+   * today is ever written. The note keeps showing the previous day's score.
+   *
+   * Pure: returns { habits, changed, habit } and never mutates the input.
+   */
+  function applyScreenTime(habits, payload, options) {
+    const opts = options || {};
+    const now = opts.now || new Date().toISOString();
+    const today = String(opts.today || now.slice(0, 10));
+    const list = Array.isArray(habits) ? habits : [];
+    const data = payload || {};
+    const isDayKey = (key) => /^\d{4}-\d{2}-\d{2}$/.test(key) && key <= today;
+    const measured = uniqueSorted((data.measuredDates || []).map(String).filter(isDayKey));
+    const success = uniqueSorted((data.successDates || []).map(String).filter(isDayKey));
+    const successSet = new Set(success);
+
+    const index = list.findIndex((habit) => habit && (
+      habit.id === SCREEN_TIME_SCORE_HABIT_ID
+      || habit.automation?.type === SCREEN_TIME_SCORE_AUTOMATION_TYPE
+      || habit.name === SCREEN_TIME_SCORE_HABIT_NAME
+    ));
+    const existing = index >= 0 ? list[index] : null;
+    const records = { ...(existing?.records || {}) };
+    const recordStamps = { ...(existing?.[STAMPS_FIELD] || {}) };
+    const previouslySynced = Array.isArray(existing?.automation?.syncedSuccessDates)
+      ? existing.automation.syncedSuccessDates.map(String)
+      : [];
+
+    previouslySynced.forEach((key) => {
+      if (successSet.has(key) || !isDoneRecord(records[key])) return;
+      delete records[key];
+      recordStamps[key] = now;
+    });
+    success.forEach((key) => {
+      if (records[key] !== "done") recordStamps[key] = now;
+      records[key] = "done";
+    });
+
+    const note = screenTimeNote(data.previousDayScore);
+    const next = {
+      ...(existing || {}),
+      id: existing?.id || SCREEN_TIME_SCORE_HABIT_ID,
+      name: existing?.name || SCREEN_TIME_SCORE_HABIT_NAME,
+      time: existing?.time || "גמיש",
+      note: note || existing?.note || "",
+      days: existing?.days || [0, 1, 2, 3, 4, 5, 6],
+      color: existing?.color || "#d7a528",
+      trackingMode: "percentage",
+      isBonus: false,
+      countsTowardScore: true,
+      records,
+      [STAMPS_FIELD]: recordStamps,
+      createdAt: existing?.createdAt || `${measured[0] || today}T00:00:00`,
+      automation: {
+        type: SCREEN_TIME_SCORE_AUTOMATION_TYPE,
+        thresholdHours: Number(data.thresholdHours) || 3,
+        sourceUpdatedAt: String(data.sourceUpdatedAt || ""),
+        previousDayScore: Number.isFinite(Number(data.previousDayScore)) ? Number(data.previousDayScore) : null,
+        syncedSuccessDates: success,
+      },
+    };
+
+    const changed = !existing || JSON.stringify(next) !== JSON.stringify(existing);
+    if (!changed) return { habits: list, changed: false, habit: existing };
+    const merged = index >= 0
+      ? list.map((habit, position) => (position === index ? next : habit))
+      : [next, ...list];
+    return { habits: merged, changed: true, habit: next };
+  }
+
+  return {
+    mergePayloads,
+    mergeHabits,
+    mergeRecords,
+    mergeWake,
+    mergeDeleted,
+    payloadsMatch,
+    stampRecord,
+    applyScreenTime,
+    screenTimeNote,
+    SCREEN_TIME_SCORE_HABIT_ID,
+    SCREEN_TIME_SCORE_HABIT_NAME,
+    SCREEN_TIME_SCORE_AUTOMATION_TYPE,
+    STAMPS_FIELD,
+  };
 });
