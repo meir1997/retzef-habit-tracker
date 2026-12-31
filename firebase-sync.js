@@ -67,7 +67,13 @@ async function upload(payload) {
     fingerprints.add(fingerprint);
     return true;
   }).slice(0, 12);
-  await setDoc(reference, { ...compactPayload(payload), backups });
+  // Merge with the copy that is in the cloud right now. Another device, or an
+  // automation, may have written check-ins since this client last downloaded,
+  // and replacing the document would delete them.
+  const merge = window.retzefMerge;
+  const merged = merge?.mergePayloads ? merge.mergePayloads(current, payload) : payload;
+  await setDoc(reference, { ...compactPayload(merged), backups });
+  return compactPayload(merged);
 }
 
 function compactPayload(payload) {
@@ -79,6 +85,7 @@ function compactPayload(payload) {
     habits: payload.habits,
     reading: payload.reading || { startedAt: null, books: [] },
     wake: payload.wake || { log: {} },
+    deletedHabits: payload.deletedHabits && typeof payload.deletedHabits === "object" ? payload.deletedHabits : {},
   };
 }
 
@@ -102,6 +109,7 @@ window.retzefFirebase = {
   signOut: signOutUser,
   upload,
   download,
+  mergePayloads: (current, incoming) => (window.retzefMerge?.mergePayloads(current, incoming) ?? incoming),
 };
 
 if (configured) {
