@@ -7,6 +7,8 @@ const CLOUD_GIST_KEY = "retzef-github-gist-id-v1";
 const CLOUD_FILE_NAME = "retzef-habit-data.json";
 const LOCAL_UPDATED_KEY = "retzef-local-updated-at-v1";
 const LOCAL_BACKUPS_KEY = "retzef-local-backups-v1";
+const RECORD_STAMPS_KEY = "recordStamps";
+const DELETED_HABITS_KEY = "retzef-deleted-habits-v1";
 const RECOVERY_ARTIFACT = "recovery-v1.json";
 const SCREEN_TIME_ENDPOINT = "https://script.google.com/macros/s/AKfycbyLZh6huB1jR-sB52F5gf-vuo8ozelARbpC2wQPo2jLj-aicdiAb2z7zKC5vz7b2Rp9Qw/exec";
 const SCREEN_TIME_HABIT_ID = "screen-time-under-3-hours-v1";
@@ -108,6 +110,7 @@ const els = {
 };
 
 let habits = loadHabits();
+let deletedHabits = loadDeletedHabits();
 let readingData = loadReadingData();
 let wakeData = loadWakeData();
 let wakeEditingKey = null;
@@ -263,6 +266,43 @@ function isForcedPercentageHabit(name) {
 
 function saveHabits() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(habits));
+}
+
+// Every change to a day gets a stamp, so a merge can tell which side changed
+// that day last. Without it an older copy could restore a day the user cleared.
+function stampHabitRecord(habit, key, when = new Date().toISOString()) {
+  if (!habit || !key) return;
+  if (!habit[RECORD_STAMPS_KEY] || typeof habit[RECORD_STAMPS_KEY] !== "object") habit[RECORD_STAMPS_KEY] = {};
+  habit[RECORD_STAMPS_KEY][key] = when;
+}
+
+function mergeCloudPayloads(current, incoming) {
+  const merge = window.retzefMerge;
+  return merge?.mergePayloads ? merge.mergePayloads(current, incoming) : (incoming ?? current);
+}
+
+function mergeDeletedHabits(left, right) {
+  const merge = window.retzefMerge;
+  if (merge?.mergeDeleted) return merge.mergeDeleted(left, right);
+  return { ...(left || {}), ...(right || {}) };
+}
+
+function cloudPayloadsMatch(left, right) {
+  const merge = window.retzefMerge;
+  return merge?.payloadsMatch ? merge.payloadsMatch(left, right) : false;
+}
+
+function loadDeletedHabits() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(DELETED_HABITS_KEY) || "{}");
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveDeletedHabits() {
+  localStorage.setItem(DELETED_HABITS_KEY, JSON.stringify(deletedHabits));
 }
 
 function loadReadingData() {
@@ -916,6 +956,7 @@ function setHabitStatus(id, nextStatus, date = selectedDate, { toggle = true } =
   } else {
     habit.records[key] = nextStatus === "done" ? true : "missed";
   }
+  stampHabitRecord(habit, key);
   touchLocalData();
   render();
   scheduleCloudUpload();
@@ -1170,6 +1211,10 @@ function handleSave(event) {
   };
 
   habits = existing ? habits.map((habit) => (habit.id === id ? nextHabit : habit)) : [nextHabit, ...habits];
+  if (deletedHabits[id]) {
+    delete deletedHabits[id];
+    saveDeletedHabits();
+  }
   els.dialog.close();
   touchLocalData();
   render();
@@ -1180,6 +1225,8 @@ function handleDelete() {
   const id = els.habitId.value;
   if (!id) return;
   habits = habits.filter((habit) => habit.id !== id);
+  deletedHabits[id] = new Date().toISOString();
+  saveDeletedHabits();
   els.dialog.close();
   touchLocalData();
   render();
@@ -1276,29 +1323,30 @@ async function reconcileGoogleCloud({ manual }) {
 
     if (!Array.isArray(remote.habits)) throw new Error("נתוני הענן אינם תקינים.");
 
-    const preferredRemote = selectPreferredCloudPayload(remote);
-    const localIsStarter = isStarterOnlyHabitData(habits);
+    // Merge instead of picking a winner: the cloud may hold check-ins this
+    // device has not seen, and this device may hold check-ins that another
+    // client erased by writing an older copy of the whole document.
+    const localPayload = createCloudPayload();
+    const merged = mergeCloudPayloads(remote, localPayload);
+    googleCloudHydrated = true;
 
-    if (localIsStarter || isPayloadMoreComplete(preferredRemote, createCloudPayload())) {
-      applyCloudPayload(preferredRemote);
-      googleCloudHydrated = true;
-      setGoogleCloudStatus(
-        preferredRemote === remote ? "ההרגלים שלך נטענו מ־Google." : "נמצאה גרסת גיבוי מלאה יותר והיא שוחזרה מ־Google.",
-        "ok",
-      );
+    if (cloudPayloadsMatch(merged, remote)) {
+      applyCloudPayload(remote);
+      setGoogleCloudStatus("ההרגלים שלך נטענו מ־Google.", "ok");
       return;
     }
 
-    googleCloudHydrated = true;
-    if (isPayloadMoreComplete(createCloudPayload(), preferredRemote)) {
-      await firebase.upload(createCloudPayload());
+    if (cloudPayloadsMatch(merged, localPayload)) {
+      await firebase.upload(localPayload);
       setGoogleCloudStatus("הנתונים המלאים יותר מהמכשיר נשמרו ב־Google.", "ok");
       return;
     }
+
+    merged.updatedAt = new Date().toISOString();
+    applyCloudPayload(merged);
+    await firebase.upload(createCloudPayload());
     setGoogleCloudStatus(
-      manual
-        ? "הנתונים במכשיר נשמרו. סנכרון ידני אינו מוחק גרסה עשירה יותר בענן."
-        : "מחובר ל־Google. שינויים חדשים יישמרו אוטומטית.",
+      manual ? "הנתונים אוחדו ונשמרו ב־Google." : "הנתונים אוחדו עם Google.",
       "ok",
     );
   } catch (error) {
@@ -1320,8 +1368,9 @@ async function uploadGoogleData({ manual }) {
   syncHint("מסנכרן…");
   if (manual) setGoogleCloudStatus("שומר ב־Google...", "idle");
   try {
-    await firebase.upload(createCloudPayload());
+    const merged = await firebase.upload(createCloudPayload());
     if (googleUser?.uid !== owner || googlePending) return;
+    if (merged && !cloudPayloadsMatch(merged, createCloudPayload())) applyCloudPayload(merged);
     syncHint("✓ סונכרן בענן");
     setGoogleCloudStatus(manual ? "נשמר ב־Google בהצלחה." : "סונכרן עם Google.", "ok");
   } catch (error) {
@@ -1344,12 +1393,15 @@ function createCloudPayload() {
     habits,
     reading: readingData,
     wake: wakeData,
+    deletedHabits,
   };
 }
 
 function applyCloudPayload(payload) {
   saveLocalBackup();
-  const normalizedHabits = normalizeHabits(payload.habits);
+  deletedHabits = mergeDeletedHabits(deletedHabits, payload.deletedHabits);
+  saveDeletedHabits();
+  const normalizedHabits = normalizeHabits(payload.habits).filter((habit) => !deletedHabits[habit.id]);
   const migrated = JSON.stringify(normalizedHabits) !== JSON.stringify(payload.habits);
   habits = normalizedHabits;
   applyReadingPayload(payload.reading);
@@ -1379,32 +1431,6 @@ function isStarterOnlyHabitData(items) {
 function isStarterHabit(habit) {
   return ["שתיית מים", "הליכה קצרה", "קריאה"].includes(habit.name)
     && Object.keys(habit.records ?? {}).length === 0;
-}
-
-function getCloudCandidates(payload) {
-  return [payload, ...(Array.isArray(payload?.backups) ? payload.backups : [])]
-    .filter((candidate) => Array.isArray(candidate?.habits));
-}
-
-function getPayloadRichness(payload) {
-  const normalized = normalizeHabits(payload?.habits ?? []);
-  const manualHabits = normalized.filter((habit) => habit.automation?.type !== SCREEN_TIME_AUTOMATION_TYPE);
-  const starterNames = new Set(["שתיית מים", "הליכה קצרה", "קריאה"]);
-  const customHabitCount = manualHabits.filter((habit) => !starterNames.has(habit.name)).length;
-  const recordCount = manualHabits.reduce((total, habit) => total + Object.keys(habit.records ?? {}).length, 0);
-  return (customHabitCount * 100000) + (recordCount * 10) + manualHabits.length;
-}
-
-function selectPreferredCloudPayload(payload) {
-  return getCloudCandidates(payload).sort((left, right) => {
-    const richness = getPayloadRichness(right) - getPayloadRichness(left);
-    if (richness) return richness;
-    return (Date.parse(right.updatedAt ?? "") || 0) - (Date.parse(left.updatedAt ?? "") || 0);
-  })[0] ?? payload;
-}
-
-function isPayloadMoreComplete(left, right) {
-  return getPayloadRichness(left) > getPayloadRichness(right);
 }
 
 function saveLocalBackup() {
@@ -1555,10 +1581,16 @@ async function performScreenTimeSync() {
       ? existing.automation.syncedSuccessDates.map(String)
       : [];
 
+    const recordStamps = { ...(existing?.[RECORD_STAMPS_KEY] ?? {}) };
+    const syncStamp = new Date().toISOString();
     previouslySynced.forEach((key) => {
-      if (!successSet.has(key) && isDoneRecord(records[key])) delete records[key];
+      if (!successSet.has(key) && isDoneRecord(records[key])) {
+        delete records[key];
+        recordStamps[key] = syncStamp;
+      }
     });
     successDates.forEach((key) => {
+      if (records[key] !== "done") recordStamps[key] = syncStamp;
       records[key] = "done";
     });
 
@@ -1575,6 +1607,7 @@ async function performScreenTimeSync() {
       isBonus: true,
       countsTowardScore: true,
       records,
+      [RECORD_STAMPS_KEY]: recordStamps,
       createdAt: existing?.createdAt || `${firstMeasuredDate}T00:00:00`,
       automation: {
         type: SCREEN_TIME_AUTOMATION_TYPE,
