@@ -11,9 +11,12 @@ const RECORD_STAMPS_KEY = "recordStamps";
 const DELETED_HABITS_KEY = "retzef-deleted-habits-v1";
 const RECOVERY_ARTIFACT = "recovery-v1.json";
 const SCREEN_TIME_ENDPOINT = "https://script.google.com/macros/s/AKfycbyLZh6huB1jR-sB52F5gf-vuo8ozelARbpC2wQPo2jLj-aicdiAb2z7zKC5vz7b2Rp9Qw/exec";
-const SCREEN_TIME_HABIT_ID = "screen-time-under-3-hours-v1";
+// The sync writes the visible "זמן מסך" card: each day gets a ✓ when the day
+// before met the target. The older bonus habit (screen-time-under-3-hours-v1)
+// is archived and is left untouched.
+const SCREEN_TIME_SCORE_HABIT_ID = "screen-time-score-v1";
+const SCREEN_TIME_SCORE_AUTOMATION_TYPE = "screen-time-previous-day";
 const SCREEN_TIME_AUTOMATION_TYPE = "screen-time-under-hours";
-const SCREEN_TIME_HABIT_NAME = "שימוש בטלפון - פחות מ־3 שעות";
 const GOAL_DAYS = [7, 30, 60, 100];
 const DAILY_READING_GOAL = 5;
 const dayLabels = ["א", "ב", "ג", "ד", "ה", "ו", "ש"];
@@ -1421,9 +1424,14 @@ function applyReadingPayload(reading) {
   };
 }
 
+function isScreenTimeHabit(habit) {
+  const type = habit?.automation?.type;
+  return type === SCREEN_TIME_AUTOMATION_TYPE || type === SCREEN_TIME_SCORE_AUTOMATION_TYPE;
+}
+
 function isStarterOnlyHabitData(items) {
   const starterNames = new Set(["שתיית מים", "הליכה קצרה", "קריאה"]);
-  const manualHabits = items.filter((habit) => habit.automation?.type !== SCREEN_TIME_AUTOMATION_TYPE);
+  const manualHabits = items.filter((habit) => !isScreenTimeHabit(habit));
   return manualHabits.length === starterNames.size
     && manualHabits.every((habit) => starterNames.has(habit.name) && Object.keys(habit.records ?? {}).length === 0);
 }
@@ -1515,7 +1523,7 @@ async function restoreFromRecoveryKey(recoveryKey, { clearUrl }) {
     const recoveredHabits = normalizeHabits(payload.habits);
     const recoveredNames = new Set(recoveredHabits.map((habit) => habit.name));
     const retainedHabits = habits.filter((habit) => (
-      habit.automation?.type === SCREEN_TIME_AUTOMATION_TYPE
+      isScreenTimeHabit(habit)
       || (!isStarterHabit(habit) && !recoveredNames.has(habit.name))
     ));
 
@@ -1566,61 +1574,20 @@ async function performScreenTimeSync() {
     }
 
     const todayKey = dateKey(new Date());
-    const isValidPastDate = (key) => /^\d{4}-\d{2}-\d{2}$/.test(key) && key <= todayKey;
-    const measuredDates = [...new Set((payload.measuredDates ?? []).map(String).filter(isValidPastDate))].sort();
-    const successDates = [...new Set((payload.successDates ?? []).map(String).filter(isValidPastDate))].sort();
-    const successSet = new Set(successDates);
-    const existingIndex = habits.findIndex((habit) =>
-      habit.id === SCREEN_TIME_HABIT_ID
-      || habit.automation?.type === SCREEN_TIME_AUTOMATION_TYPE
-      || habit.name === SCREEN_TIME_HABIT_NAME,
-    );
-    const existing = existingIndex >= 0 ? habits[existingIndex] : null;
-    const records = { ...(existing?.records ?? {}) };
-    const previouslySynced = Array.isArray(existing?.automation?.syncedSuccessDates)
-      ? existing.automation.syncedSuccessDates.map(String)
-      : [];
+    const merge = window.retzefMerge;
+    if (!merge?.applyScreenTime) throw new Error("Screen Time sync is unavailable");
 
-    const recordStamps = { ...(existing?.[RECORD_STAMPS_KEY] ?? {}) };
-    const syncStamp = new Date().toISOString();
-    previouslySynced.forEach((key) => {
-      if (!successSet.has(key) && isDoneRecord(records[key])) {
-        delete records[key];
-        recordStamps[key] = syncStamp;
-      }
-    });
-    successDates.forEach((key) => {
-      if (records[key] !== "done") recordStamps[key] = syncStamp;
-      records[key] = "done";
-    });
+    const result = merge.applyScreenTime(habits, {
+      measuredDates: payload.measuredDates,
+      successDates: payload.successDates,
+      previousDayScore: payload.previousDayScore,
+      previousDayRuleFrom: payload.previousDayRuleFrom,
+      thresholdHours: payload.thresholdHours,
+      sourceUpdatedAt: payload.sourceUpdatedAt,
+    }, { today: todayKey, now: new Date().toISOString() });
 
-    const firstMeasuredDate = measuredDates[0] || todayKey;
-    const nextHabit = normalizeHabit({
-      ...(existing ?? {}),
-      id: existing?.id || SCREEN_TIME_HABIT_ID,
-      name: existing?.name || SCREEN_TIME_HABIT_NAME,
-      time: existing?.time || "גמיש",
-      note: existing?.note || "מתעדכן אוטומטית מ־Screen Time",
-      days: existing?.days || [0, 1, 2, 3, 4, 5, 6],
-      color: existing?.color || "#d7a528",
-      trackingMode: "percentage",
-      isBonus: true,
-      countsTowardScore: true,
-      records,
-      [RECORD_STAMPS_KEY]: recordStamps,
-      createdAt: existing?.createdAt || `${firstMeasuredDate}T00:00:00`,
-      automation: {
-        type: SCREEN_TIME_AUTOMATION_TYPE,
-        thresholdHours: 3,
-        sourceFileId: "1aWX3cTO9io576eCRU9DysCW50IX7ivfM",
-        sourceUpdatedAt: String(payload.sourceUpdatedAt || ""),
-        syncedSuccessDates: successDates,
-      },
-    });
-
-    if (existing && JSON.stringify(nextHabit) === JSON.stringify(existing)) return false;
-    if (existingIndex >= 0) habits = habits.map((habit, index) => (index === existingIndex ? nextHabit : habit));
-    else habits = [nextHabit, ...habits];
+    if (!result.changed) return false;
+    habits = result.habits;
 
     touchLocalData();
     render();

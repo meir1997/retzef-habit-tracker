@@ -176,6 +176,161 @@ test("stampRecord writes a comparable stamp", () => {
   assert.match(h.recordStamps["2026-12-30"], /^\d{4}-\d{2}-\d{2}T/);
 });
 
+
+// --- the automatic ✓ on the visible "זמן מסך" card -------------------------
+
+const { applyScreenTime, screenTimeNote } = merge;
+
+const TODAY = "2026-12-31";
+const NOW = "2026-12-31T09:00:00.000Z";
+
+function scoreCard(records, stamps, extra) {
+  return {
+    id: HABITS.screen,
+    name: "זמן מסך",
+    time: "גמיש",
+    note: screenTimeNote(27),
+    days: [0, 1, 2, 3, 4, 5, 6],
+    trackingMode: "percentage",
+    createdAt: "2026-12-27T00:00:00.000Z",
+    records: { ...records },
+    recordStamps: { ...(stamps || {}) },
+    ...(extra || {}),
+  };
+}
+
+function syncPayload(success, measured, score) {
+  return {
+    measuredDates: measured || success,
+    successDates: success,
+    previousDayScore: score === undefined ? 12 : score,
+    previousDayRuleFrom: "2026-12-27",
+    thresholdHours: 3,
+    sourceUpdatedAt: NOW,
+  };
+}
+
+test("a day whose previous day met the target gets a ✓ on the visible card", () => {
+  const card = scoreCard({ "2026-12-29": true }, { "2026-12-29": "2026-12-29T20:00:00.000Z" });
+  const result = applyScreenTime([card], syncPayload(["2026-12-29", "2026-12-30"]), { today: TODAY, now: NOW });
+  assert.equal(result.changed, true);
+  assert.equal(result.habit.records["2026-12-30"], "done");
+  assert.equal(result.habit.recordStamps["2026-12-30"], NOW);
+  assert.equal(result.habit.note, screenTimeNote(12));
+  assert.equal(result.habit.isBonus, false);
+  assert.equal(result.habit.countsTowardScore, true);
+});
+
+test("a day that was measured but missed the target gets no mark and no X", () => {
+  const result = applyScreenTime([scoreCard({})], syncPayload([], ["2026-12-30"]), { today: TODAY, now: NOW });
+  assert.equal(result.habit.records["2026-12-30"], undefined);
+});
+
+test("a day the sync wrote that is no longer successful is cleared, a manual mark stays", () => {
+  const card = scoreCard(
+    { "2026-12-27": true, "2026-12-29": "done" },
+    { "2026-12-29": "2026-12-30T09:00:00.000Z" },
+    { automation: { type: "screen-time-previous-day", syncedSuccessDates: ["2026-12-29"] } },
+  );
+  const result = applyScreenTime([card], syncPayload([], ["2026-12-27", "2026-12-29"]), { today: TODAY, now: NOW });
+  assert.equal(result.habit.records["2026-12-29"], undefined);
+  assert.equal(result.habit.recordStamps["2026-12-29"], NOW);
+  assert.equal(result.habit.records["2026-12-27"], true);
+});
+
+test("nothing after today is ever written", () => {
+  const result = applyScreenTime([scoreCard({})], syncPayload(["2027-01-01"]), { today: TODAY, now: NOW });
+  assert.equal(result.habit.records["2027-01-01"], undefined);
+});
+
+test("without a score from the endpoint the old note is kept", () => {
+  const card = scoreCard({});
+  const result = applyScreenTime([card], syncPayload([], [], null), { today: TODAY, now: NOW });
+  assert.equal(result.habit.note, screenTimeNote(27));
+});
+
+test("the archived bonus habit is left alone", () => {
+  const bonus = {
+    id: "screen-time-under-3-hours-v1",
+    name: "שימוש בטלפון - פחות מ־3 שעות",
+    archived: true,
+    records: { "2026-12-30": "done" },
+    automation: { type: "screen-time-under-hours", syncedSuccessDates: ["2026-12-30"] },
+  };
+  const result = applyScreenTime([bonus], syncPayload([], ["2026-12-30"]), { today: TODAY, now: NOW });
+  assert.equal(result.habits.find((h) => h.id === "screen-time-under-3-hours-v1").records["2026-12-30"], "done");
+  assert.equal(result.habits.length, 2);
+});
+
+test("the card is created on a device that has none, starting today", () => {
+  const result = applyScreenTime([], syncPayload([TODAY]), { today: TODAY, now: NOW });
+  assert.equal(result.habits.length, 1);
+  assert.equal(result.habit.id, "screen-time-score-v1");
+  assert.equal(result.habit.name, "זמן מסך");
+  assert.equal(result.habit.records[TODAY], "done");
+  assert.equal(result.habit.createdAt, `${TODAY}T00:00:00`);
+});
+
+test("running the sync twice does not write again", () => {
+  const first = applyScreenTime([scoreCard({})], syncPayload(["2026-12-30"]), { today: TODAY, now: NOW });
+  const second = applyScreenTime(first.habits, syncPayload(["2026-12-30"]), { today: TODAY, now: "2026-12-31T10:00:00.000Z" });
+  assert.equal(second.changed, false);
+  assert.deepEqual(second.habits, first.habits);
+});
+
+test("the automatic mark survives a stale copy that lacks it", () => {
+  const card = scoreCard({ "2026-12-29": true }, { "2026-12-29": "2026-12-29T20:00:00.000Z" });
+  const stale = payload("2026-12-31T05:00:00.000Z", [card]);
+  const synced = applyScreenTime(stale.habits, syncPayload(["2026-12-30"]), { today: TODAY, now: NOW });
+  const device = payload(NOW, synced.habits);
+  const merged = mergePayloads(device, stale);
+  assert.equal(merged.habits[0].records["2026-12-30"], "done");
+});
+
+test("dates judged by the old rule are never turned into ✓", () => {
+  const card = scoreCard({ "2026-12-28": "missed" });
+  const body = syncPayload(["2026-12-28", "2026-12-30"]);
+  body.previousDayRuleFrom = "2026-12-30";
+  const result = applyScreenTime([card], body, { today: TODAY, now: NOW });
+  assert.equal(result.habit.records["2026-12-28"], "missed");
+  assert.equal(result.habit.records["2026-12-30"], "done");
+});
+
+test("an endpoint without a rule start only writes today", () => {
+  const card = scoreCard({});
+  const body = syncPayload(["2026-12-29", "2026-12-30"]);
+  delete body.previousDayRuleFrom;
+  const result = applyScreenTime([card], body, { today: TODAY, now: NOW });
+  assert.deepEqual(Object.keys(result.habit.records), []);
+});
+
+test("a day before the card was created is never filled in", () => {
+  const card = scoreCard({});
+  const result = applyScreenTime([card], syncPayload(["2026-08-19", "2026-12-30"]), { today: TODAY, now: NOW });
+  assert.equal(result.habit.records["2026-08-19"], undefined);
+  assert.equal(result.habit.records["2026-12-30"], "done");
+});
+
+test("a new card starts today and does not backfill the endpoint's history", () => {
+  const result = applyScreenTime([], syncPayload(["2026-08-19", "2026-12-30", "2026-12-31"]), { today: TODAY, now: NOW });
+  assert.deepEqual(Object.keys(result.habit.records), ["2026-12-31"]);
+  assert.equal(result.habit.createdAt, `${TODAY}T00:00:00`);
+});
+
+test("a mark that is already there is left as it is, not rewritten", () => {
+  const card = scoreCard({ "2026-12-29": true }, { "2026-12-29": "2026-12-29T20:00:00.000Z" });
+  const result = applyScreenTime([card], syncPayload(["2026-12-29"]), { today: TODAY, now: NOW });
+  assert.equal(result.habit.records["2026-12-29"], true);
+  assert.equal(result.habit.recordStamps["2026-12-29"], "2026-12-29T20:00:00.000Z");
+});
+
+test("the note keeps the isolate marks around the score", () => {
+  assert.equal(screenTimeNote(12), "ניקוד אתמול: \u206612\u2069");
+  assert.equal(screenTimeNote(0), "ניקוד אתמול: \u20660\u2069");
+  assert.equal(screenTimeNote(null), "");
+  assert.equal(screenTimeNote(""), "");
+});
+
 let failed = 0;
 for (const { name, fn } of tests) {
   try {

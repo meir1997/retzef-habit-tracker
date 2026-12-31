@@ -1,12 +1,12 @@
-const CACHE_NAME = "retzef-v46";
+const CACHE_NAME = "retzef-v47";
 const ASSETS = [
   "./",
   "./index.html",
   "./styles.css?v=15",
   "./firebase-config.js?v=1",
   "./firebase-sync.js?v=8",
-  "./sync-merge.js?v=1",
-  "./app.js?v=39",
+  "./sync-merge.js?v=2",
+  "./app.js?v=40",
   "./manifest.webmanifest",
   "./assets/icon.svg",
   "./assets/icon-180.png",
